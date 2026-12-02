@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Othello +「まじかるモード」総合コントローラー
  * 通常のオセロ処理に加え、13種類の固有魔法の挙動、CPUの思考・魔法発動ロジック、
  * およびDOM（HTML要素）の更新と各種エフェクトのアニメーション制御を行います。
@@ -1680,6 +1680,15 @@ function createBoardDOM() {
     for (let c = 0; c < COLS; c++) {
       const cell = document.createElement('div'); cell.className = 'cell'; cell.dataset.r = r; cell.dataset.c = c;
       cell.addEventListener('click', () => handleCellClick(r, c)); // クリックした時用のイベント
+
+      // b2, f2, b6, f6 の右下に星（黒い丸）を配置
+      if ((r === 1 || r === 5) && (c === 1 || c === 5)) {
+        cell.classList.add('has-star');
+        const star = document.createElement('div');
+        star.className = 'board-star';
+        cell.appendChild(star);
+      }
+
       boardEl.appendChild(cell);
     }
   }
@@ -3251,7 +3260,7 @@ restartBtn.addEventListener('click', () => {
 
   // タイトルを再表示
   const gameHeader = document.getElementById('game-header');
-  if (gameHeader) gameHeader.style.display = 'flex';
+  if (gameHeader) gameHeader.style.display = 'none';
 });
 
 // 設定モーダルの開閉

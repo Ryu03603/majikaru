@@ -1,10 +1,10 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ja">
 
 <head>
 <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Othello</title>
+  <title>まじかるオセロ</title>
   <style>
     /* Add temporary styling to prevent FOUC */
     body {
@@ -38,9 +38,12 @@
         </svg>
       </div>
     </div>
-    <header id="game-header"
-      style="display: flex; flex-direction: column; align-items: center; gap: 12px; margin-bottom: 12px;">
-      <h1 id="game-title" style="margin: 0; transition: opacity 0.3s;">Othello</h1>
+        <header id="game-header"
+      style="display: none; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 12px;">
+      <h1 id="game-title" style="margin: 0; transition: opacity 0.3s; line-height: 1;">
+        <img src="img/Othello-logo.png" alt="Othello" class="header-logo">
+      </h1>
+      <div class="header-copyright">TM&amp;&copy;Othello,Co. and MegaHouse</div>
     </header>
 
     <!-- CPU Magic Deck Area -->
@@ -112,7 +115,9 @@
     <!-- Title Screen Modal -->
     <div class="modal-overlay" id="title-screen">
       <div class="modal-content glass-panel title-modal">
-        <h2>Othello</h2>
+        <div class="title-logo-container">
+          <img src="img/Othello-logo.png" alt="Othello" class="title-logo">
+        </div>
 
         <div class="mode-selector" style="margin-bottom: 24px; text-align: left; display: inline-block; width: 100%;">
           
@@ -202,6 +207,7 @@
         <div class="button-group" id="online-play-buttons" style="display: none;">
           <button id="btn-start-matching" class="primary-btn" style="width: 100%; background: linear-gradient(135deg, #3b82f6, #1d4ed8); font-size: 1.1rem; padding: 12px;">マッチング開始</button>
         </div>
+        <div class="title-copyright">TM&amp;&copy;Othello,Co. and MegaHouse</div>
       </div>
     </div>
 
