@@ -1065,8 +1065,12 @@ function getMagicUnusableReason(spell, isCpuDeck = false) {
   const opColor = isCpuDeck ? playerColor : cpuColor;
 
   if (spell.id === 3 || spell.requiresTarget === 'valid_opponent') {
-    const opMoves = getValidMoves(opColor);
-    if (opMoves.length === 0) {
+    const currentOpMoves = getValidMoves(opColor);
+    const futureOpMoves = getValidMovesForBoard(getBoardAfterNextFire(), opColor);
+    if (futureOpMoves.length === 0) {
+      if (currentOpMoves.length > 0) {
+        return "次のターンに石が消失するため、相手に置けるマスがなくなり夏目アンアンの魔法は使用できません。";
+      }
       return "現在、相手に置けるマスがないため、夏目アンアンの魔法は使用できません。";
     }
   }
@@ -1167,10 +1171,10 @@ btnConfirmMagic.addEventListener('click', () => {
     targetInfo.textContent = `${magic.spell.name}：` + getTargetingPromptText(targetingState);
     targetBar.style.display = 'block'; // 画面上部に操作指示バーを出す
 
-    // 【夏目アンアン】特別処理：相手が置けるマスを一時的に赤く光らせて見えるようにする
+    // 【夏目アンアン】特別処理：次のターンの石消失を考慮し、相手が置けるマスを一時的に赤く光らせて見えるようにする
     if (targetingState === 'valid_opponent') {
       const targetOpponent = isCpuMode ? playerColor : cpuColor;
-      const opMoves = getValidMoves(targetOpponent);
+      const opMoves = getValidMovesForBoard(getBoardAfterNextFire(), targetOpponent);
       opMoves.forEach(m => {
         const idx = m.r * COLS + m.c;
         if (boardEl.children[idx]) boardEl.children[idx].classList.add('opponent-valid-move');
@@ -1208,6 +1212,10 @@ function commitMagic(index, casterIsCpu, logicCallback, isMargo = false) {
     window.lastUsedSpellId = magic.spell.id;
     window.lastUsedSpellName = magic.spell.name;
     window.lastUsedMagicIndex = index;
+    // ノア(4)・ミリア(6)・ハンナ(11)以外の魔法を使用した場合はマーゴのカウンター対象をクリア
+    if (!isMargoCopyAction && ![4, 6, 11].includes(magic.spell.id)) {
+      playerLastActionableMagic = null;
+    }
     // プレイヤーが魔法を使用した場合は1手戻るを無効化
     undoSnapshot = null;
     pendingUndoSnapshot = null;
@@ -1277,18 +1285,7 @@ function commitMagic(index, casterIsCpu, logicCallback, isMargo = false) {
       targetBar.style.display = 'none';
       targetingState = null;
       currentTurn = casterIsCpu ? cpuColor : playerColor;
-      validMoves = getValidMoves(currentTurn);
-      document.querySelectorAll('.cell.valid-move').forEach(el => el.classList.remove('valid-move'));
-      const isForced = forcedOpponentMove && (forcedOpponentMove.player === undefined || currentTurn === forcedOpponentMove.player);
-      if (isForced) {
-        const idx = forcedOpponentMove.r * COLS + forcedOpponentMove.c;
-        if (boardEl.children[idx]) boardEl.children[idx].classList.add('valid-move');
-      } else {
-        validMoves.forEach(m => {
-          const idx = m.r * COLS + m.c;
-          if (boardEl.children[idx]) boardEl.children[idx].classList.add('valid-move');
-        });
-      }
+      applyTurnMoveConstraints(true);
       updateBoardDOM();
       updateTurnUI();
     } else {
@@ -1523,9 +1520,17 @@ function handleTargetingClick(r, c) {
   const opColor = activeMagicIsCpuDeck ? playerColor : cpuColor;
 
   if (targetingState === 'valid_opponent') { // 夏目アンアン
-    const opMoves = getValidMoves(opColor);
-    // 相手が本当に置ける場所以外なら弾く
-    if (!opMoves.find(m => m.r === r && m.c === c)) { showModalAlert("有効なマスではありません。"); return; }
+    const currentOpMoves = getValidMoves(opColor);
+    const futureOpMoves = getValidMovesForBoard(getBoardAfterNextFire(), opColor);
+    // 次のターンで石が消失することを考慮して置ける場所かどうか判定
+    if (!futureOpMoves.find(m => m.r === r && m.c === c)) {
+      if (currentOpMoves.find(m => m.r === r && m.c === c)) {
+        showModalAlert("次のターンに石が消失するため、そのマスを指定することはできません。");
+      } else {
+        showModalAlert("有効なマスではありません。");
+      }
+      return;
+    }
     forcedOpponentMove = { r, c, player: opColor };
 
     // 多重動作防止のため、魔法のインデックスをローカルに確保して全体を無効化する
@@ -1762,9 +1767,10 @@ function handleCellClick(r, c) {
   // 今クリックしようとしているマスが、通常でちゃんと「置けるマス(validMoves)」かどうか調べる
   const move = validMoves.find(m => m.r === r && m.c === c);
   if (move) {
-    // 夏目アンアンによって特定のマスに置くことを強制されている場合は、弾く
+    // 夏目アンアンによって特定のマスに置くことを強制されている場合は、弾く（有効手に含まれている場合のみ）
     if (forcedOpponentMove && (forcedOpponentMove.player === undefined || currentTurn === forcedOpponentMove.player)) {
-      if (r !== forcedOpponentMove.r || c !== forcedOpponentMove.c) {
+      const hasForcedInValid = validMoves.some(m => m.r === forcedOpponentMove.r && m.c === forcedOpponentMove.c);
+      if (hasForcedInValid && (r !== forcedOpponentMove.r || c !== forcedOpponentMove.c)) {
         showModalAlert('夏目アンアン：相手に指定されたマスにしか置けません！'); return;
       }
     }
@@ -1840,7 +1846,7 @@ function executeMove(move) {
   });
 
   // ナノカなどによる魔法制限を解除し、次の人のターンへ
-  if (currentTurn === playerColor) { if (playerMagicBlocked > 0) playerMagicBlocked--; forcedOpponentMove = null; }
+  if (currentTurn === playerColor) { if (playerMagicBlocked > 0) playerMagicBlocked--; forcedOpponentMove = null; playerLastActionableMagic = null; }
   else { if (cpuMagicBlocked > 0) cpuMagicBlocked--; forcedOpponentMove = null; }
 
   window.lastDeletedCardName = null;
@@ -1886,6 +1892,66 @@ function getValidMoves(player) {
     }
   }
   return moves;
+}
+
+/**
+ * 次のターン開始時に消滅する（turns <= 1）アリサの発火石を EMPTY にした仮想盤面を返します。
+ */
+function getBoardAfterNextFire() {
+  const nextBoard = board.map(row => [...row]);
+  fireStates.forEach(f => {
+    if (f.turns - 1 <= 0 && nextBoard[f.r][f.c] !== EMPTY) {
+      nextBoard[f.r][f.c] = EMPTY;
+    }
+  });
+  return nextBoard;
+}
+
+/**
+ * 現在の手番プレイヤーの有効手を計算し、メルルの封鎖やアンアンの強制移動などの制約とヒントマーカーを適用します。
+ * @param {boolean} showHints - 盤面に配置可能なマスのヒントマーカーを表示するかどうか
+ */
+function applyTurnMoveConstraints(showHints) {
+  document.querySelectorAll('.cell.banned-move').forEach(el => el.classList.remove('banned-move'));
+  document.querySelectorAll('.cell.valid-move').forEach(el => el.classList.remove('valid-move'));
+
+  validMoves = getValidMoves(currentTurn);
+
+  // もしメルルに「さっき打ったその場所はだめ！」と言われていて(bannedOpponentMove)
+  // かつ他に置ける場所があるなら、その禁止マスの候補を物理的に削る
+  if (bannedOpponentMove && currentTurn === bannedOpponentMove.player && validMoves.length > 1) {
+    const hasBan = validMoves.find(m => m.r === bannedOpponentMove.r && m.c === bannedOpponentMove.c);
+    if (hasBan) {
+      validMoves = validMoves.filter(m => m.r !== bannedOpponentMove.r || m.c !== bannedOpponentMove.c);
+      const idx = bannedOpponentMove.r * COLS + bannedOpponentMove.c;
+      // 打てなくなったことを赤バツ印で分かりやすく視覚化
+      if (boardEl.children[idx]) boardEl.children[idx].classList.add('banned-move');
+    }
+  }
+
+  // アンアンによる強制マスがある場合、有効手に含まれているか確認する（消滅等で置けなくなっていれば強制を解除）
+  let isForced = forcedOpponentMove && (forcedOpponentMove.player === undefined || currentTurn === forcedOpponentMove.player);
+  if (isForced) {
+    const hasForced = validMoves.some(m => m.r === forcedOpponentMove.r && m.c === forcedOpponentMove.c);
+    if (!hasForced) {
+      forcedOpponentMove = null;
+      isForced = false;
+    }
+  }
+
+  if (showHints) {
+    if (isForced) {
+      // もしアンアンに強制指定されているなら、そこ以外光らせない
+      const idx = forcedOpponentMove.r * COLS + forcedOpponentMove.c;
+      if (boardEl.children[idx]) boardEl.children[idx].classList.add('valid-move');
+    } else {
+      // 全部の候補を光らせる
+      validMoves.forEach(move => {
+        const idx = move.r * COLS + move.c;
+        if (boardEl.children[idx]) boardEl.children[idx].classList.add('valid-move');
+      });
+    }
+  }
 }
 
 /**
@@ -2006,18 +2072,7 @@ function undoMove() {
   cpuScoreEl.textContent = playerScores[cpuColor];
 
   // 有効手の再計算と表示
-  validMoves = getValidMoves(currentTurn);
-  document.querySelectorAll('.cell.valid-move').forEach(el => el.classList.remove('valid-move'));
-  document.querySelectorAll('.cell.banned-move').forEach(el => el.classList.remove('banned-move'));
-  if (bannedOpponentMove && currentTurn === bannedOpponentMove.player && validMoves.length > 1) {
-    validMoves = validMoves.filter(m => m.r !== bannedOpponentMove.r || m.c !== bannedOpponentMove.c);
-    const idx = bannedOpponentMove.r * COLS + bannedOpponentMove.c;
-    if (boardEl.children[idx]) boardEl.children[idx].classList.add('banned-move');
-  }
-  validMoves.forEach(m => {
-    const idx = m.r * COLS + m.c;
-    if (boardEl.children[idx]) boardEl.children[idx].classList.add('valid-move');
-  });
+  applyTurnMoveConstraints(true);
 
   // ボタンを非活性化
   updateUndoButtonUI();
@@ -2062,37 +2117,9 @@ function updateGameState() {
   // 黒白どちらかが0になったか、盤面すべてのマスが埋まったら「ゲーム終了」
   if (blackCount + whiteCount === ROWS * COLS || blackCount === 0 || whiteCount === 0) { endGame(); return; }
 
-  // 以前付与されていたバツ印(banned-move)やヒントマーカーの表示を一旦すべて消去する
-  document.querySelectorAll('.cell.banned-move').forEach(el => el.classList.remove('banned-move'));
-  document.querySelectorAll('.cell.valid-move').forEach(el => el.classList.remove('valid-move'));
-
-  // 次の人(currentTurn)にとって、置ける場所はあるか？
-  validMoves = getValidMoves(currentTurn);
-
-  // もしメルルに「さっき打ったその場所はだめ！」と言われていて(bannedOpponentMove)
-  // かつ他に置ける場所があるなら、その禁止マスの候補を物理的に削る
-  if (bannedOpponentMove && currentTurn === bannedOpponentMove.player && validMoves.length > 1) {
-    const hasBan = validMoves.find(m => m.r === bannedOpponentMove.r && m.c === bannedOpponentMove.c);
-    if (hasBan) {
-      validMoves = validMoves.filter(m => m.r !== bannedOpponentMove.r || m.c !== bannedOpponentMove.c);
-      const idx = bannedOpponentMove.r * COLS + bannedOpponentMove.c;
-      // 打てなくなったことを赤バツ印で分かりやすく視覚化
-      if (boardEl.children[idx]) boardEl.children[idx].classList.add('banned-move');
-    }
-  }
-
-  // プレイヤーのターン、または2人プレイモードなら「ここに置けるよ」というヒントマーカーを付ける
-  if (currentTurn === playerColor || (opponentType === 'pvp' && !window.isOnlineMode)) {
-    const isForced = forcedOpponentMove && (forcedOpponentMove.player === undefined || currentTurn === forcedOpponentMove.player);
-    if (isForced) {
-      // もしアンアンに強制指定されているなら、そこ以外光らせない
-      const idx = forcedOpponentMove.r * COLS + forcedOpponentMove.c;
-      if (boardEl.children[idx]) boardEl.children[idx].classList.add('valid-move');
-    } else {
-      // 全部の候補を光らせる
-      validMoves.forEach(move => { const idx = move.r * COLS + move.c; boardEl.children[idx].classList.add('valid-move'); });
-    }
-  }
+  // 次の人(currentTurn)の有効手計算と魔法制約(メルル・アンアン)・ヒントマーカーの適用
+  const showHints = currentTurn === playerColor || (opponentType === 'pvp' && !window.isOnlineMode);
+  applyTurnMoveConstraints(showHints);
 
   // ヘッダーの点灯(UI)を切り替える
   updateTurnUI();
@@ -2180,46 +2207,48 @@ function makeCPUMove() {
 
   // 1. 宝生マーゴの真似（カウンター）ロジック
   if (isMargo && playerLastActionableMagic && cpuMagicBlocked <= 0) {
-    const counterIndex = cpuMagics.findIndex(m => !m.used && m.spell.id === playerLastActionableMagic.id);
-    if (counterIndex !== -1) {
-      // 真似を実行
+    const p = playerLastActionableMagic;
+    const counterIndex = cpuMagics.findIndex(m => !m.used && m.spell.id === p.id);
+    const isBoardValidForCounter =
+      (p.id === 4 && board[p.r][p.c] !== EMPTY) ||
+      (p.id === 6 && board[p.r1][p.c1] !== EMPTY && board[p.r2][p.c2] !== EMPTY) ||
+      (p.id === 11 && board[p.r2][p.c2] !== EMPTY && board[p.r1][p.c1] === EMPTY);
+
+    if (counterIndex !== -1 && isBoardValidForCounter) {
+      // 真似を実行（魔法発動としてターンを消費する）
       const magicName = cpuMagics[counterIndex].spell.name;
       const modal = document.getElementById('cpu-magic-modal');
       const msgEl = document.getElementById('cpu-magic-message');
       const btnClose = document.getElementById('btn-close-cpu-magic');
 
-      msgEl.innerHTML = getRemoteMagicMessageHtml(getCpuName(), playerLastActionableMagic.id, magicName);
+      msgEl.innerHTML = getRemoteMagicMessageHtml(getCpuName(), p.id, magicName);
       modal.style.display = 'flex';
 
       const closeHandler = () => {
         modal.style.display = 'none';
         btnClose.removeEventListener('click', closeHandler);
 
-        const p = playerLastActionableMagic;
-        if (p.id === 6) { // 佐伯ミリア
-          const temp = board[p.r1][p.c1];
-          board[p.r1][p.c1] = board[p.r2][p.c2];
-          board[p.r2][p.c2] = temp;
-          specialStones[p.r1][p.c1] = 'swapped';
-          specialStones[p.r2][p.c2] = 'swapped';
-        } else if (p.id === 4) { // 城ケ崎ノア
-          board[p.r][p.c] = p.originalColor;
-          specialStones[p.r][p.c] = 'changed';
-        } else if (p.id === 11) { // 遠野ハンナ
-          board[p.r1][p.c1] = p.col;
-          board[p.r2][p.c2] = EMPTY;
-          specialStones[p.r1][p.c1] = 'moved';
-          specialStones[p.r2][p.c2] = 'moved-from';
-        }
-        playerLastActionableMagic = null;
-        commitMagic(counterIndex, true, null);
-        updateBoardDOM();
-        renderMagics('all');
-        isCPUThinking = true;
-        setTimeout(() => {
-          isCPUThinking = false;
-          makeCPUMovePlacement();
-        }, 1500);
+        isCPUThinking = false;
+        commitMagic(counterIndex, true, () => {
+          if (p.id === 6) { // 佐伯ミリア
+            const temp = board[p.r1][p.c1];
+            board[p.r1][p.c1] = board[p.r2][p.c2];
+            board[p.r2][p.c2] = temp;
+            specialStones[p.r1][p.c1] = 'swapped';
+            specialStones[p.r2][p.c2] = 'swapped';
+          } else if (p.id === 4) { // 城ケ崎ノア
+            board[p.r][p.c] = p.originalColor;
+            specialStones[p.r][p.c] = 'changed';
+          } else if (p.id === 11) { // 遠野ハンナ
+            board[p.r1][p.c1] = p.col;
+            board[p.r2][p.c2] = EMPTY;
+            specialStones[p.r1][p.c1] = 'moved';
+            specialStones[p.r2][p.c2] = 'moved-from';
+          }
+          playerLastActionableMagic = null;
+        });
+        updateUndoButtonUI();
+        updateGalleryButtonUI();
       };
       btnClose.addEventListener('click', closeHandler);
       return;
@@ -2636,7 +2665,7 @@ function executeCpuMagic(spell, index) {
       return 'async'; // commitMagic側で同期実行をキャンセルするフラグ
     }; break;
     case 3: {
-      const pm = getValidMoves(playerColor);
+      const pm = getValidMovesForBoard(getBoardAfterNextFire(), playerColor);
       if (pm.length > 0) {
         const chosenMove = pm[Math.floor(Math.random() * pm.length)];
         cb = () => { forcedOpponentMove = { r: chosenMove.r, c: chosenMove.c, player: playerColor }; };
@@ -3364,7 +3393,13 @@ function updateModeUI() {
   updateGalleryButtonUI();
 }
 
-document.getElementsByName('opponent-type').forEach(radio => radio.addEventListener('change', updateModeUI));
+document.getElementsByName('opponent-type').forEach(radio => radio.addEventListener('change', (e) => {
+  if (e.target.value === 'online') {
+    const manosabaRadio = document.querySelector('input[name="game-mode"][value="manosaba"]');
+    if (manosabaRadio) manosabaRadio.checked = true;
+  }
+  updateModeUI();
+}));
 document.getElementsByName('game-mode').forEach(radio => radio.addEventListener('change', updateModeUI));
 
 // 二階堂ヒロ(裏) 選択時に裏でEgaroucid AIを非同期ロード
@@ -3410,19 +3445,6 @@ function margoMassCopy(callback) {
     if (callback) callback();
   }
 }
-document.querySelectorAll('input[name="opponent-type"]').forEach(radio => {
-  radio.addEventListener('change', (e) => {
-    const onlineSettings = document.getElementById('online-settings');
-    if (onlineSettings) {
-      onlineSettings.style.display = e.target.value === 'online' ? 'block' : 'none';
-      if (e.target.value === 'online') {
-        const savedName = localStorage.getItem('othelloPlayerName') || '';
-        document.getElementById('online-player-name').value = savedName;
-      }
-    }
-  });
-});
-
 // Ensure play buttons are not disabled on load
 if (typeof btnPlayBlack !== 'undefined' && btnPlayBlack) btnPlayBlack.disabled = false;
 if (typeof btnPlayWhite !== 'undefined' && btnPlayWhite) btnPlayWhite.disabled = false;
