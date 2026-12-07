@@ -34,8 +34,24 @@ const ALL_MAGICS = [
   { id: 10, name: "橘シェリー（怪力）", desc: "現在配置されているすべての石の数を維持したままランダムなマスに置き直す。", requiresTarget: false },
   { id: 11, name: "遠野ハンナ（浮遊）", desc: "盤面上の任意の石1つを、別の空いているマスへ移動させる。", requiresTarget: 'hanna_1' },
   { id: 12, name: "沢渡ココ（千里眼）", desc: "相手の伏せられている手札の魔法をすべて公開する。", requiresTarget: false },
-  { id: 13, name: "氷上メルル（治療）", desc: "盤面を1ターン前（相手が打つ前）の状態まで時を戻す。さらに、相手が直前に打っていたマスを封鎖する。", requiresTarget: false }
+  { id: 13, name: "氷上メルル（治療）", desc: "盤面を1ターン前（相手が打つ前）の状態まで時を戻す。さらに、相手が直前に打っていたマスを封鎖する。", requiresTarget: false },
+  { id: 14, name: "月代ユキ（■■）", desc: "13種類の魔法の中から好きなものを1つ選んで使用する。", requiresTarget: false }
 ];
+
+function isCopiedSpell(spell) {
+  return !!(spell && spell.name && (spell.name.startsWith('宝生マーゴ→') || spell.name.startsWith('月代ユキ→')));
+}
+
+function stripCopyPrefix(name) {
+  return String(name || '').replace(/^(?:宝生マーゴ→|月代ユキ→)+/, '');
+}
+
+function getMagicTrueId(spell) {
+  if (!spell) return 0;
+  if (spell.name && spell.name.startsWith('宝生マーゴ→')) return 7;
+  if (spell.name && spell.name.startsWith('月代ユキ→')) return 14;
+  return spell.id;
+}
 
 // ==========================================
 // Egaroucid AI (WASM) 遅延ロード処理
@@ -171,6 +187,7 @@ let targetingState = null;      // 対象選択中かどうか。null以外な�
 let targetingCache = null;      // ハンナやミリアなど「石を選んでから別のアクションをする」ための、最初のクリック位置の一時保存用
 let activeMagicIndex = null;    // 現在使用しようとしている（ダイアログなどを出している）魔法の手札インデックス
 let activeMagicIsCpuDeck = false; // P2(CPU側)の手札から選ばれた魔法かどうかを判定
+let activeYukiChosenSpell = null; // 月代ユキから発動するために選択された既存魔法オブジェクト
 
 // 魔法の特殊効果によるステータス異常フラグ
 let forcedOpponentMove = null;  // アンアンの魔法により、相手がここにしか置けなくなった座標
@@ -487,7 +504,7 @@ function initGame(selectedPlayerColor) {
   // 各種変数のリセット
   magicHistory = []; fireStates = []; playerMagics = []; cpuMagics = []; cpuSpecialDeck = [];
   playerUsedMagicIds.clear(); cpuUsedMagicIds.clear();
-  targetingState = null; targetingCache = null; activeMagicIndex = null; activeMagicIsCpuDeck = false;
+  targetingState = null; targetingCache = null; activeMagicIndex = null; activeMagicIsCpuDeck = false; activeYukiChosenSpell = null;
   forcedOpponentMove = null; cpuMagicBlocked = 0; playerMagicBlocked = 0; cpuMagicRevealed = false;
   lastPlacedMove = null; bannedOpponentMove = null;
   undoSnapshot = null; pendingUndoSnapshot = null;
@@ -621,10 +638,10 @@ function generateSpecialMagics(opType) {
  * 山札から指定数ランダムに魔法を抽出します。
  * すでに使われた魔法(usedIdsSetに登録済み)は、山札から完全に除外されるためドローされません。
  */
-function drawMagics(count, usedIdsSet) {
+function drawMagics(count, usedIdsSet, allowYuki = false) {
   const drawn = [];
-  // 使用済みのカードをプールから除外する
-  let available = [...ALL_MAGICS].filter(m => !(usedIdsSet && usedIdsSet.has(m.id)));
+  // 使用済みのカードと、通常時は出ない月代ユキ(ID:14)をプールから除外する
+  let available = [...ALL_MAGICS].filter(m => m.id !== 14 && !(usedIdsSet && usedIdsSet.has(m.id)));
   // 2人プレイ(pvp)時および特殊モード時は、相手の魔法が公開情報のため「沢渡ココ(ID:12)」を除外する
   if ((opponentType === 'pvp' && !window.isOnlineMode) || isSpecialMode) { available = available.filter(m => m.id !== 12); }
 
@@ -632,6 +649,18 @@ function drawMagics(count, usedIdsSet) {
   for (let i = 0; i < count && i < deck.length; i++) {
     drawn.push({ spell: deck[i], used: false });
   }
+
+  // 二階堂ヒロの魔法発動時のみ、25%の確率で手札の1枚を月代ユキ(ID:14)にする
+  if (allowYuki && drawn.length > 0 && !(usedIdsSet && usedIdsSet.has(14))) {
+    if (Math.random() < 0.25) {
+      const yukiSpell = ALL_MAGICS.find(m => m.id === 14);
+      if (yukiSpell) {
+        const replaceIdx = Math.floor(Math.random() * drawn.length);
+        drawn[replaceIdx] = { spell: yukiSpell, used: false };
+      }
+    }
+  }
+
   return drawn;
 }
 
@@ -655,7 +684,8 @@ const MAGIC_IMAGES = {
   10: "img/667_shelly.png",
   11: "img/668_hanna.png",
   12: "img/669_koko.png",
-  13: "img/670_meruru.png"
+  13: "img/670_meruru.png",
+  14: "img/000_yuki.png"
 };
 
 /**
@@ -787,7 +817,7 @@ function renderMagics(animateFlipTarget = false) {
   pMagicDeck.innerHTML = '';
   playerMagics.forEach((m, i) => {
     // 実際に自分が消費した魔法が他にもないか（マーゴのコピー含む）をチェック
-    const checkId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+    const checkId = getMagicTrueId(m.spell);
     const isGlobal = playerUsedMagicIds.has(checkId);
 
     const card = document.createElement('div');
@@ -839,7 +869,7 @@ function renderMagics(animateFlipTarget = false) {
   // CPU側の手札描画
   cMagicDeck.innerHTML = '';
   cpuMagics.forEach((m, i) => {
-    const checkId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+    const checkId = getMagicTrueId(m.spell);
     // 特殊モード時は同カードの複数使用が許可されているため、グローバルの使用済み判定をスキップする
     const isGlobal = (isSpecialMode && opponentType === 'cpu') ? false : cpuUsedMagicIds.has(checkId);
 
@@ -1090,13 +1120,13 @@ function getMagicUnusableReason(spell, isCpuDeck = false) {
     }
   }
 
-  if (spell.id === 7 && !spell.name.startsWith('宝生マーゴ→')) {
+  if (spell.id === 7 && !isCopiedSpell(spell)) {
     const targetDeck = isCpuDeck ? playerMagics : cpuMagics;
     const targetGlobal = isCpuDeck ? playerUsedMagicIds : cpuUsedMagicIds;
     const u = targetDeck.filter(m => {
       if (m.used) return false;
       if (!isCpuDeck && isSpecialMode && opponentType === 'cpu') return true;
-      const trueId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+      const trueId = getMagicTrueId(m.spell);
       return !targetGlobal.has(trueId);
     });
     if (u.length === 0) {
@@ -1111,6 +1141,7 @@ function cancelTargeting() {
   targetingState = null;
   activeMagicIndex = null;
   targetingCache = null;
+  activeYukiChosenSpell = null;
   if (targetBar) targetBar.style.display = 'none';
   if (colorSelectModal) colorSelectModal.style.display = 'none';
 
@@ -1165,6 +1196,12 @@ btnConfirmMagic.addEventListener('click', () => {
     return;
   }
 
+  // 月代ユキ(ID:14)の場合は、既存の13種類の魔法から選択するモーダルを表示
+  if (magic.spell.id === 14) {
+    openYukiSelectModal(index, isCpuMode);
+    return;
+  }
+
   if (magic.spell.requiresTarget) {
     // もしその魔法が「対象を指定する必要がある魔法」なら、ターゲティングモードに移行する
     targetingState = magic.spell.requiresTarget;
@@ -1183,6 +1220,135 @@ btnConfirmMagic.addEventListener('click', () => {
   } else {
     // ターゲティングが不要な魔法なら、そのまま直ちに効果を実行（発動）する
     executeMagicLogic(magic.spell.id, isCpuMode, index);
+  }
+});
+
+// ==========================================
+// 月代ユキ（■■）：13枚選択＆確認モーダル制御
+// ==========================================
+let yukiPendingSpell = null;
+
+function getSpellShortName(spellId) {
+  if (typeof MAGIC_GALLERY_DATA !== 'undefined') {
+    const info = MAGIC_GALLERY_DATA.find(g => g.id === spellId);
+    if (info && info.spellName) return info.spellName;
+  }
+  const sp = ALL_MAGICS.find(m => m.id === spellId);
+  return sp ? sp.name : "魔法";
+}
+
+function openYukiSelectModal(index, isCpuMode) {
+  const modal = document.getElementById('yuki-select-modal');
+  const grid = document.getElementById('yuki-select-grid');
+  if (!modal || !grid) return;
+
+  activeMagicIndex = index;
+  activeMagicIsCpuDeck = isCpuMode;
+  yukiPendingSpell = null;
+  grid.innerHTML = '';
+
+  const baseSpells = ALL_MAGICS.filter(m => m.id >= 1 && m.id <= 13);
+  baseSpells.forEach(spell => {
+    const card = document.createElement('div');
+    const unusableReason = getMagicUnusableReason(spell, isCpuMode);
+    card.className = 'yuki-select-card' + (unusableReason ? ' unusable' : '');
+
+    const img = document.createElement('img');
+    img.src = MAGIC_IMAGES[spell.id] || MAGIC_IMAGES[0];
+    img.alt = spell.name;
+    card.appendChild(img);
+
+    const tt = document.createElement('div');
+    tt.className = 'magic-tooltip';
+    tt.textContent = `${spell.name}：${spell.desc}`;
+    card.appendChild(tt);
+
+    card.addEventListener('click', () => {
+      const reason = getMagicUnusableReason(spell, isCpuMode);
+      if (reason) {
+        showModalAlert(reason);
+        return;
+      }
+      openYukiConfirmModal(spell);
+    });
+
+    grid.appendChild(card);
+  });
+
+  modal.style.display = 'flex';
+}
+
+function openYukiConfirmModal(spell) {
+  const confirmModal = document.getElementById('yuki-confirm-modal');
+  const titleEl = document.getElementById('yuki-confirm-title');
+  const questionEl = document.getElementById('yuki-confirm-question');
+  const imgEl = document.getElementById('yuki-confirm-img');
+  const descEl = document.getElementById('yuki-confirm-desc');
+  if (!confirmModal) return;
+
+  yukiPendingSpell = spell;
+  const shortName = getSpellShortName(spell.id);
+
+  if (titleEl) titleEl.textContent = spell.name;
+  if (questionEl) questionEl.textContent = `${shortName}の魔法を使用しますか？`;
+  if (imgEl) imgEl.src = MAGIC_IMAGES[spell.id] || MAGIC_IMAGES[0];
+  if (descEl) descEl.textContent = spell.desc;
+
+  confirmModal.style.display = 'flex';
+}
+
+document.getElementById('btn-cancel-yuki-select')?.addEventListener('click', () => {
+  const modal = document.getElementById('yuki-select-modal');
+  if (modal) modal.style.display = 'none';
+  yukiPendingSpell = null;
+  activeYukiChosenSpell = null;
+  activeMagicIndex = null;
+});
+
+document.getElementById('btn-cancel-yuki-confirm')?.addEventListener('click', () => {
+  const confirmModal = document.getElementById('yuki-confirm-modal');
+  if (confirmModal) confirmModal.style.display = 'none';
+  yukiPendingSpell = null;
+});
+
+document.getElementById('btn-use-yuki-confirm')?.addEventListener('click', () => {
+  const confirmModal = document.getElementById('yuki-confirm-modal');
+  const selectModal = document.getElementById('yuki-select-modal');
+  if (confirmModal) confirmModal.style.display = 'none';
+  if (selectModal) selectModal.style.display = 'none';
+
+  const spell = yukiPendingSpell;
+  const index = activeMagicIndex;
+  const isCpuMode = activeMagicIsCpuDeck;
+  yukiPendingSpell = null;
+
+  if (!spell || index === null) return;
+
+  const reason = getMagicUnusableReason(spell, isCpuMode);
+  if (reason) {
+    showModalAlert(reason);
+    activeYukiChosenSpell = null;
+    activeMagicIndex = null;
+    return;
+  }
+
+  activeYukiChosenSpell = spell;
+
+  if (spell.requiresTarget) {
+    targetingState = spell.requiresTarget;
+    targetInfo.textContent = `${spell.name}：` + getTargetingPromptText(targetingState);
+    targetBar.style.display = 'block';
+
+    if (targetingState === 'valid_opponent') {
+      const targetOpponent = isCpuMode ? playerColor : cpuColor;
+      const opMoves = getValidMovesForBoard(getBoardAfterNextFire(), targetOpponent);
+      opMoves.forEach(m => {
+        const idx = m.r * COLS + m.c;
+        if (boardEl.children[idx]) boardEl.children[idx].classList.add('opponent-valid-move');
+      });
+    }
+  } else {
+    executeMagicLogic(spell.id, isCpuMode, index);
   }
 });
 
@@ -1206,26 +1372,36 @@ function getTargetingPromptText(state) {
  */
 function commitMagic(index, casterIsCpu, logicCallback, isMargo = false) {
   const magic = casterIsCpu ? cpuMagics[index] : playerMagics[index];
-  const isMargoCopyAction = isMargo || (magic && magic.spell && magic.spell.id === 7 && !magic.spell.name.startsWith('宝生マーゴ→'));
+  const yukiChosen = (!casterIsCpu || opponentType === 'pvp') ? activeYukiChosenSpell : window.cpuYukiChosenSpell;
+  const isYukiMargoCopy = !!(yukiChosen && yukiChosen.id === 7);
+  const isMargoCopyAction = isMargo || isYukiMargoCopy || (magic && magic.spell && magic.spell.id === 7 && !isCopiedSpell(magic.spell));
+  const executedSpellId = yukiChosen ? yukiChosen.id : (magic && magic.spell ? magic.spell.id : 0);
 
   if (!casterIsCpu) {
     window.lastUsedSpellId = magic.spell.id;
     window.lastUsedSpellName = magic.spell.name;
     window.lastUsedMagicIndex = index;
+    if (yukiChosen) {
+      window.lastYukiChosenSpellId = yukiChosen.id;
+      window.lastYukiChosenSpellName = getSpellShortName(yukiChosen.id);
+    } else {
+      window.lastYukiChosenSpellId = null;
+      window.lastYukiChosenSpellName = null;
+    }
     // ノア(4)・ミリア(6)・ハンナ(11)以外の魔法を使用した場合はマーゴのカウンター対象をクリア
-    if (!isMargoCopyAction && ![4, 6, 11].includes(magic.spell.id)) {
+    if (!isMargoCopyAction && ![4, 6, 11].includes(executedSpellId)) {
       playerLastActionableMagic = null;
     }
     // プレイヤーが魔法を使用した場合は1手戻るを無効化
     undoSnapshot = null;
     pendingUndoSnapshot = null;
     updateUndoButtonUI();
-  updateGalleryButtonUI();
+    updateGalleryButtonUI();
   }
 
-  playMagicSound(magic.spell.id);
+  playMagicSound(executedSpellId);
 
-  const trueId = magic.spell.name.startsWith('宝生マーゴ→') ? 7 : magic.spell.id;
+  const trueId = getMagicTrueId(magic.spell);
 
   if (!isMargoCopyAction) {
     if (casterIsCpu) {
@@ -1236,6 +1412,9 @@ function commitMagic(index, casterIsCpu, logicCallback, isMargo = false) {
       playerUsedMagicIds.add(trueId);
     }
   }
+
+  activeYukiChosenSpell = null;
+  window.cpuYukiChosenSpell = null;
 
   document.querySelectorAll('.opponent-valid-move').forEach(el => el.classList.remove('opponent-valid-move'));
 
@@ -1249,10 +1428,10 @@ function commitMagic(index, casterIsCpu, logicCallback, isMargo = false) {
   if (isMargoCopyAction) {
     if (casterIsCpu) {
       cpuMagics[index].used = false;
-      cpuUsedMagicIds.delete(7);
+      cpuUsedMagicIds.delete(trueId);
     } else {
       playerMagics[index].used = false;
-      playerUsedMagicIds.delete(7);
+      playerUsedMagicIds.delete(trueId);
     }
 
     if (window.isOnlineMode && window.netSendAction) {
@@ -1260,6 +1439,8 @@ function commitMagic(index, casterIsCpu, logicCallback, isMargo = false) {
         type: 'magic_margo_copy',
         spellId: window.lastUsedSpellId || 7,
         spellName: window.lastUsedSpellName || "宝生マーゴ（モノマネ）",
+        yukiChosenSpellId: window.lastYukiChosenSpellId || null,
+        yukiChosenSpellName: window.lastYukiChosenSpellName || null,
         copiedCardName: window.lastCopiedCardName || null,
         boardJson: JSON.stringify(board),
         fireStatesJson: JSON.stringify(fireStates),
@@ -1277,6 +1458,8 @@ function commitMagic(index, casterIsCpu, logicCallback, isMargo = false) {
       });
     }
     window.lastCopiedCardName = null;
+    window.lastYukiChosenSpellId = null;
+    window.lastYukiChosenSpellName = null;
 
     renderMagics();
 
@@ -1321,6 +1504,8 @@ function endMagicTurn() {
       type: 'magic',
       spellId: window.lastUsedSpellId || 0,
       spellName: window.lastUsedSpellName || "魔法",
+      yukiChosenSpellId: window.lastYukiChosenSpellId || null,
+      yukiChosenSpellName: window.lastYukiChosenSpellName || null,
       deletedCardName: window.lastDeletedCardName || null,
       disabledCardName: window.lastDisabledCardName || null,
       boardJson: JSON.stringify(board),
@@ -1345,6 +1530,8 @@ function endMagicTurn() {
   }
   window.lastDeletedCardName = null;
   window.lastDisabledCardName = null;
+  window.lastYukiChosenSpellId = null;
+  window.lastYukiChosenSpellName = null;
   currentTurn = currentTurn === BLACK ? WHITE : BLACK;
   updateGameState(); // ボードの状態を評価して相手の処理へ
 }
@@ -1359,7 +1546,7 @@ function executeMagicLogic(magicId, casterIsCpu, index) {
       case 1: { // 桜羽エマ: 相手の魔法をカードごと物理的に1枚打ち消す（実質的に手札を4枚にする）。
         const targetDeck = casterIsCpu ? playerMagics : cpuMagics;
         const targetGlobal = casterIsCpu ? playerUsedMagicIds : cpuUsedMagicIds;
-        const u = targetDeck.map((m, i) => ({ i, id: (m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id), used: m.used })).filter(m => {
+        const u = targetDeck.map((m, i) => ({ i, id: (getMagicTrueId(m.spell)), used: m.used })).filter(m => {
           if (m.used) return false;
           if (!casterIsCpu && isSpecialMode && opponentType === 'cpu') return true;
           return !targetGlobal.has(m.id);
@@ -1388,7 +1575,7 @@ function executeMagicLogic(magicId, casterIsCpu, index) {
         break;
       }
       case 2: { // 二階堂ヒロ: 自分と相手の魔法をそれぞれの状態で引き直す。
-        playerMagics = drawMagics(playerMagics.length, playerUsedMagicIds);
+        playerMagics = drawMagics(playerMagics.length, playerUsedMagicIds, !casterIsCpu);
         if (isSpecialMode && opponentType === 'cpu') {
           cpuMagics = cpuSpecialDeck.splice(0, cpuMagics.length);
         } else {
@@ -1415,14 +1602,14 @@ function executeMagicLogic(magicId, casterIsCpu, index) {
         const u = targetDeck.filter(m => {
           if (m.used) return false;
           if (!casterIsCpu && isSpecialMode && opponentType === 'cpu') return true;
-          const trueId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+          const trueId = getMagicTrueId(m.spell);
           return !targetGlobal.has(trueId);
         });
         if (u.length > 0) {
           const targetCard = u[Math.floor(Math.random() * u.length)];
           targetCard.used = true;
           // 再ドロー時にも復活しないよう完全に使用済みにする（マーゴでコピーしたカードなら7、通常カードなら本来のID）
-          const disabledTrueId = targetCard.spell.name.startsWith('宝生マーゴ→') ? 7 : targetCard.spell.id;
+          const disabledTrueId = getMagicTrueId(targetCard.spell);
           targetGlobal.add(disabledTrueId);
           window.lastDisabledCardName = targetCard && targetCard.spell ? targetCard.spell.name : "魔法";
         }
@@ -1435,13 +1622,16 @@ function executeMagicLogic(magicId, casterIsCpu, index) {
         const u = targetDeck.filter(m => {
           if (m.used) return false;
           if (!casterIsCpu && isSpecialMode && opponentType === 'cpu') return true;
-          const trueId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+          const trueId = getMagicTrueId(m.spell);
           return !targetGlobal.has(trueId);
         });
         if (u.length > 0) {
           const cp = u[Math.floor(Math.random() * u.length)].spell; // コピー元の実体をクローン
-          const baseName = cp.name.replace(/^宝生マーゴ→/, '');
-          myDeck[index].spell = { ...cp, name: `宝生マーゴ→${baseName}` };
+          const baseName = stripCopyPrefix(cp.name);
+          const curSpell = myDeck[index] && myDeck[index].spell;
+          const isYukiOrigin = curSpell && (curSpell.name.startsWith('月代ユキ→') || (curSpell.id === 14 && !curSpell.name.startsWith('宝生マーゴ→')));
+          const prefix = isYukiOrigin ? '月代ユキ→' : '宝生マーゴ→';
+          myDeck[index].spell = { ...cp, name: `${prefix}${baseName}` };
           window.lastCopiedCardName = cp.name;
         } else {
           showModalAlert("コピーできる対象がいません。");
@@ -2293,7 +2483,7 @@ function makeCPUMove() {
   if (isManosabaMode && cpuMagicBlocked <= 0 && !isEarlyGame && Math.random() < 0.25) {
     const avail = cpuMagics.map((m, i) => ({ ...m, i })).filter(m => {
       if (m.used) return false;
-      const checkId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+      const checkId = getMagicTrueId(m.spell);
       if (isSpecialMode) {
         if (isMargo && [4, 6, 11].includes(m.spell.id)) return false; 
         if (isSherryHanna && m.spell.id === 10) return false; // シェリーの魔法は除外
@@ -2555,11 +2745,14 @@ function makeCPUMovePlacement() {
  * 相手が魔法を使用した際に表示するモーダルメッセージHTMLを生成します。
  */
 function getRemoteMagicMessageHtml(casterName, spellId, spellName, extraData = {}) {
-  const line1 = `${casterName} は魔法「<strong>${spellName}</strong>」を使用しました！`;
+  const effectiveSpellId = extraData.yukiChosenSpellId || spellId;
+  const line1 = extraData.yukiChosenSpellName
+    ? `${casterName} は<strong>月代ユキ（■■）</strong>を使用し、<strong>${extraData.yukiChosenSpellName}</strong>を発動しました！`
+    : `${casterName} は魔法「<strong>${spellName}</strong>」を使用しました！`;
   let line2 = "";
   let extraBadge = "";
 
-  switch (spellId) {
+  switch (effectiveSpellId) {
     case 1: // 桜羽エマ（魔女殺し）
       line2 = "手札の魔法カードが1枚、物理的に打ち消されました。";
       if (extraData.deletedCardName) {
@@ -2631,11 +2824,35 @@ function getRemoteMagicMessageHtml(casterName, spellId, spellName, extraData = {
  * (プレイヤーと違って画面のクリックを待つ必要がないので、自動で処理を追えます)
  */
 function executeCpuMagic(spell, index) {
+  let activeSpell = spell;
+  let yukiChosenId = null;
+  let yukiChosenName = null;
+  if (spell.id === 14) {
+    const candidates = ALL_MAGICS.filter(m => m.id >= 1 && m.id <= 13 && m.id !== 7 && m.id !== 12)
+      .sort(() => Math.random() - 0.5);
+    const chosen = candidates.find(m => {
+      if (getMagicUnusableReason(m, true)) return false;
+      if (m.id === 13 && magicHistory.length < 2) return false;
+      if ((m.id === 1 || m.id === 5) && !playerMagics.some(pm => !pm.used && !playerUsedMagicIds.has(getMagicTrueId(pm.spell)))) return false;
+      if (m.id === 9) {
+        let hasUnfired = false;
+        for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (board[r][c] !== EMPTY && !fireStates.find(f => f.r === r && f.c === c)) hasUnfired = true;
+        if (!hasUnfired) return false;
+      }
+      return true;
+    });
+    if (!chosen) return false;
+    activeSpell = chosen;
+    yukiChosenId = chosen.id;
+    yukiChosenName = getSpellShortName(chosen.id);
+    window.cpuYukiChosenSpell = chosen;
+  }
+
   let ok = true;
   let cb = null;
-  switch (spell.id) {
+  switch (activeSpell.id) {
     case 1: {
-      const u = playerMagics.map((m, i) => ({ i, id: (m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id), used: m.used })).filter(m => !m.used && !playerUsedMagicIds.has(m.id));
+      const u = playerMagics.map((m, i) => ({ i, id: (getMagicTrueId(m.spell)), used: m.used })).filter(m => !m.used && !playerUsedMagicIds.has(m.id));
       if (u.length > 0) {
         const chosen = u[Math.floor(Math.random() * u.length)];
         const targetCard = playerMagics[chosen.i];
@@ -2645,7 +2862,7 @@ function executeCpuMagic(spell, index) {
       break;
     }
     case 2: cb = () => {
-      playerMagics = drawMagics(playerMagics.length, playerUsedMagicIds);
+      playerMagics = drawMagics(playerMagics.length, playerUsedMagicIds, false);
       if (isSpecialMode && opponentType === 'cpu') {
         cpuMagics = cpuSpecialDeck.splice(0, cpuMagics.length);
       } else {
@@ -2676,7 +2893,7 @@ function executeCpuMagic(spell, index) {
     case 5: {
       const u = playerMagics.filter(m => {
         if (m.used) return false;
-        const trueId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+        const trueId = getMagicTrueId(m.spell);
         return !playerUsedMagicIds.has(trueId);
       });
       if (u.length > 0) {
@@ -2684,7 +2901,7 @@ function executeCpuMagic(spell, index) {
         window.cpuDisabledCardName = chosenCard && chosenCard.spell ? chosenCard.spell.name : "魔法";
         cb = () => {
           chosenCard.used = true;
-          const disabledTrueId = chosenCard.spell.name.startsWith('宝生マーゴ→') ? 7 : chosenCard.spell.id;
+          const disabledTrueId = getMagicTrueId(chosenCard.spell);
           playerUsedMagicIds.add(disabledTrueId);
         };
       } else { ok = false; }
@@ -2694,7 +2911,7 @@ function executeCpuMagic(spell, index) {
     case 7: {
       const u = playerMagics.filter(m => {
         if (m.used) return false;
-        const trueId = m.spell.name.startsWith('宝生マーゴ→') ? 7 : m.spell.id;
+        const trueId = getMagicTrueId(m.spell);
         return !playerUsedMagicIds.has(trueId);
       });
       if (u.length > 0) {
@@ -2702,8 +2919,11 @@ function executeCpuMagic(spell, index) {
         const cp = chosenCard.spell;
         window.cpuCopiedCardName = cp ? cp.name : "魔法";
         cb = () => {
-          const baseName = cp.name.replace(/^宝生マーゴ→/, '');
-          cpuMagics[index].spell = { ...cp, name: `宝生マーゴ→${baseName}` };
+          const baseName = stripCopyPrefix(cp.name);
+          const curSpell = cpuMagics[index] && cpuMagics[index].spell;
+          const isYukiOrigin = curSpell && (curSpell.name.startsWith('月代ユキ→') || (curSpell.id === 14 && !curSpell.name.startsWith('宝生マーゴ→')));
+          const prefix = isYukiOrigin ? '月代ユキ→' : '宝生マーゴ→';
+          cpuMagics[index].spell = { ...cp, name: `${prefix}${baseName}` };
         };
       } else { ok = false; }
       break;
@@ -2757,7 +2977,9 @@ function executeCpuMagic(spell, index) {
       deletedCardName: window.cpuDeletedCardName,
       disabledCardName: window.cpuDisabledCardName,
       copiedCardName: isOpponentHandVisible ? window.cpuCopiedCardName : null,
-      merleRevertedStone: window.cpuMerleRevertedStone
+      merleRevertedStone: window.cpuMerleRevertedStone,
+      yukiChosenSpellId: yukiChosenId,
+      yukiChosenSpellName: yukiChosenName
     });
     window.cpuDeletedCardName = null;
     window.cpuDisabledCardName = null;
@@ -2770,7 +2992,7 @@ function executeCpuMagic(spell, index) {
       modal.style.display = 'none';
       btnClose.removeEventListener('click', closeHandler);
       isCPUThinking = false;
-      commitMagic(index, true, cb, spell.id === 7);
+      commitMagic(index, true, cb, activeSpell.id === 7);
       updateUndoButtonUI();
   updateGalleryButtonUI();
     };
@@ -2778,6 +3000,7 @@ function executeCpuMagic(spell, index) {
 
     return true;
   }
+  window.cpuYukiChosenSpell = null;
   return false;
 }
 
@@ -2847,11 +3070,12 @@ window.handleRemoteMagic = function(data) {
   if (gameEnded) return;
 
   // 魔法使用効果音を再生
-  if (data.spellId) {
-    playMagicSound(data.spellId);
+  const effectiveRemoteSpellId = data.yukiChosenSpellId || data.spellId;
+  if (effectiveRemoteSpellId) {
+    playMagicSound(effectiveRemoteSpellId);
   }
 
-  const isHiro = data.spellId === 2;
+  const isHiro = data.spellId === 2 || data.yukiChosenSpellId === 2;
 
   // 相手の手札（cpuMagics）の該当カードを使用済みにする（ヒロ以外）
   if (!isHiro && data.usedIndex !== undefined && cpuMagics[data.usedIndex]) {
@@ -2943,7 +3167,9 @@ window.handleRemoteMagic = function(data) {
       deletedCardName: data.deletedCardName,
       disabledCardName: data.disabledCardName,
       copiedCardName: isOpponentHandVisible ? data.copiedCardName : null,
-      merleRevertedStone: isMerleRevertedStone
+      merleRevertedStone: isMerleRevertedStone,
+      yukiChosenSpellId: data.yukiChosenSpellId,
+      yukiChosenSpellName: data.yukiChosenSpellName
     });
     modal.style.display = 'flex';
 
@@ -2994,7 +3220,7 @@ window.handleRemoteMagic = function(data) {
 // 相手がマーゴでカードをコピーしたときの同期ハンドラ
 window.handleRemoteMargoCopy = function(data) {
   if (gameEnded) return;
-  playMagicSound(data.spellId || 7);
+  playMagicSound(data.yukiChosenSpellId || data.spellId || 7);
 
   if (data.casterPlayerMagicsJson) {
     cpuMagics = JSON.parse(data.casterPlayerMagicsJson);
@@ -3008,8 +3234,10 @@ window.handleRemoteMargoCopy = function(data) {
 
   if (data.usedIndex !== undefined && cpuMagics[data.usedIndex]) {
     cpuMagics[data.usedIndex].used = false;
+    cpuUsedMagicIds.delete(getMagicTrueId(cpuMagics[data.usedIndex].spell));
+  } else {
+    cpuUsedMagicIds.delete(7);
   }
-  cpuUsedMagicIds.delete(7);
 
   if (typeof data.timeLeft === 'number') {
     cpuTimeLeft = data.timeLeft;
@@ -3034,7 +3262,9 @@ window.handleRemoteMargoCopy = function(data) {
     const opName = window.formatDisplayName ? window.formatDisplayName(window.remotePlayerName) : "相手";
     const isOpponentHandVisible = (opponentType === 'pvp' && !window.isOnlineMode) || cpuMagicRevealed;
     msgEl.innerHTML = getRemoteMagicMessageHtml(opName, 7, data.spellName || "宝生マーゴ（モノマネ）", {
-      copiedCardName: isOpponentHandVisible ? data.copiedCardName : null
+      copiedCardName: isOpponentHandVisible ? data.copiedCardName : null,
+      yukiChosenSpellId: data.yukiChosenSpellId,
+      yukiChosenSpellName: data.yukiChosenSpellName
     });
     modal.style.display = 'flex';
 
@@ -3329,7 +3559,7 @@ function updateModeUI() {
   const onlineButtons = document.getElementById('online-play-buttons');
   const pvpButtons = document.getElementById('pvp-play-buttons');
   const opType = document.querySelector('input[name="opponent-type"]:checked')?.value || 'cpu';
-  let mode = document.querySelector('input[name="game-mode"]:checked')?.value || 'normal';
+  let mode = document.querySelector('input[name="game-mode"]:checked')?.value || 'manosaba';
 
   // オンライン対戦用設定と開始ボタンの表示分岐
   if (onlineSettings) {
@@ -3363,8 +3593,8 @@ function updateModeUI() {
   if (opType === 'pvp' || opType === 'online') {
     if (specialModeLabel) specialModeLabel.style.display = 'none';
     if (mode === 'special') {
-      document.querySelector('input[name="game-mode"][value="normal"]').checked = true;
-      mode = 'normal';
+      document.querySelector('input[name="game-mode"][value="manosaba"]').checked = true;
+      mode = 'manosaba';
     }
   } else {
     if (specialModeLabel) specialModeLabel.style.display = 'inline-flex';
@@ -3393,11 +3623,9 @@ function updateModeUI() {
   updateGalleryButtonUI();
 }
 
-document.getElementsByName('opponent-type').forEach(radio => radio.addEventListener('change', (e) => {
-  if (e.target.value === 'online') {
-    const manosabaRadio = document.querySelector('input[name="game-mode"][value="manosaba"]');
-    if (manosabaRadio) manosabaRadio.checked = true;
-  }
+document.getElementsByName('opponent-type').forEach(radio => radio.addEventListener('change', () => {
+  const manosabaRadio = document.querySelector('input[name="game-mode"][value="manosaba"]');
+  if (manosabaRadio) manosabaRadio.checked = true;
   updateModeUI();
 }));
 document.getElementsByName('game-mode').forEach(radio => radio.addEventListener('change', updateModeUI));
@@ -3591,6 +3819,16 @@ const MAGIC_GALLERY_DATA = [
     targetType: "対象: 直前の1手",
     desc: "盤面を1ターン前（相手が打つ前）の状態まで時を戻します。さらに、相手が直前に打っていたマスを封鎖します。",
     advice: "相手が角を取ったり大量反転させた手を丸ごとキャンセルし、そのマスを封鎖する最強クラスの時間遡行魔法です。"
+  },
+  {
+    id: 14,
+    name: "月代ユキ",
+    spellName: "■■",
+    category: "特殊",
+    categoryColor: { bg: 'rgba(236, 72, 153, 0.18)', color: '#f472b6', border: 'rgba(236, 72, 153, 0.35)' },
+    targetType: "対象: 既存13種の魔法",
+    desc: "13種類の魔法の中から好きなものを1つ選んで使用します。（※初期手札には含まれず、自分が二階堂ヒロの死に戻りを使用した際、一定の確率で自分の手札に加わります）",
+    advice: "使用済みの魔法も含めて状況に応じた最強の1枚を繰り出せる切り札です。"
   }
 ];
 

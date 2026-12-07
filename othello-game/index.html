@@ -13,7 +13,7 @@
       font-family: sans-serif;
     }
   </style>
-  <link rel="stylesheet" href="style.css?v=20261206_02">
+  <link rel="stylesheet" href="style.css?v=20261206_04">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
 </head>
 
@@ -152,8 +152,8 @@
           <div class="setting-section">
             <div class="setting-title">ゲームモード</div>
             <div class="radio-button-group mode-group">
-              <label class="radio-btn mode-normal"><input type="radio" name="game-mode" value="normal" checked><span>通常モード</span></label>
-              <label class="radio-btn mode-manosaba"><input type="radio" name="game-mode" value="manosaba"><span>まじかるモード</span></label>
+              <label class="radio-btn mode-normal"><input type="radio" name="game-mode" value="normal"><span>通常モード</span></label>
+              <label class="radio-btn mode-manosaba"><input type="radio" name="game-mode" value="manosaba" checked><span>まじかるモード</span></label>
               <label id="special-mode-label" class="radio-btn mode-special"><input type="radio" name="game-mode" value="special"><span>特殊モード</span></label>
             </div>
           </div>
@@ -242,6 +242,35 @@
       </div>
     </div>
 
+    <!-- Yuki Magic Select Modal (月代ユキ：13枚魔法選択モーダル) -->
+    <div class="modal-overlay" id="yuki-select-modal" style="display: none; z-index: 95000; align-items: flex-start; padding-top: 32px; padding-bottom: 32px; overflow-y: auto;">
+      <div class="modal-content glass-panel yuki-select-modal" style="margin: auto;">
+        <h2 style="font-size: 1.6rem; margin-bottom: 8px; color: #e2e8f0;">月代ユキ（■■）</h2>
+        <p style="margin: 0 0 12px; font-size: 0.9rem; color: #cbd5e1; line-height: 1.5;">発動する魔法を1つ選択してください。<br><span style="font-size: 0.8rem; color: #94a3b8;">※カードにカーソルを合わせると効果を確認できます</span></p>
+        <div class="yuki-card-grid" id="yuki-select-grid"></div>
+        <div class="button-group" style="flex-direction: row; justify-content: center;">
+          <button id="btn-cancel-yuki-select" class="primary-btn secondary-btn">キャンセル</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Yuki Magic Confirm Modal (月代ユキ：選択魔法の確認モーダル) -->
+    <div class="modal-overlay" id="yuki-confirm-modal" style="display: none; z-index: 98000;">
+      <div class="modal-content glass-panel small">
+        <h2 id="yuki-confirm-title" style="font-size: 1.55rem; margin-bottom: 12px; color: #fbbf24;">魔法名</h2>
+        <p id="yuki-confirm-question" style="margin: 0 0 14px; font-size: 1.05rem; font-weight: 600; color: #f8fafc;">〇〇の魔法を使用しますか？</p>
+        <div style="display: flex; align-items: flex-start; gap: 16px; margin-bottom: 18px; text-align: left;">
+          <img id="yuki-confirm-img" src="img/00_back.png"
+            style="width: 80px; aspect-ratio: 1575 / 2200; height: auto; object-fit: cover; border-radius: 8px; flex-shrink: 0;" alt="選択した魔法カード">
+          <p id="yuki-confirm-desc" style="margin: 0; line-height: 1.6; align-self: center; font-size: 0.92rem; color: #cbd5e1;">魔法の説明</p>
+        </div>
+        <div class="button-group" style="flex-direction: row; justify-content: center; gap: 16px;">
+          <button id="btn-cancel-yuki-confirm" class="primary-btn secondary-btn">キャンセル</button>
+          <button id="btn-use-yuki-confirm" class="primary-btn">使用する</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Generic Alert Modal -->
     <div class="modal-overlay" id="generic-alert-modal" style="display: none; z-index: 100000;">
       <div class="modal-content glass-panel small">
@@ -326,7 +355,7 @@
 
         <h3
           style="color: #fbbf24; margin-bottom: 16px; border-bottom: 1px solid rgba(251, 191, 36, 0.3); padding-bottom: 8px; text-align: center;">
-          全13種類の魔法一覧</h3>
+          全14種類の魔法一覧</h3>
         <ul
           style="list-style: none; padding: 0; margin-bottom: 24px; color: #cbd5e1; font-size: 0.9rem; display: flex; flex-direction: column; gap: 12px; padding-left: 8px;">
           <li><strong style="color: #fcd34d;">桜羽エマ（魔女殺し）：</strong> 相手の魔法をカードごと物理的に1枚打ち消す（実質的に手札を4枚にする）。</li>
@@ -343,6 +372,7 @@
           <li><strong style="color: #fcd34d;">遠野ハンナ（浮遊）：</strong> 盤面上の任意の石1つを、別の空いているマスへ移動させる。</li>
           <li><strong style="color: #fcd34d;">沢渡ココ（千里眼）：</strong> 相手の伏せられている手札の魔法をすべて公開する。</li>
           <li><strong style="color: #fcd34d;">氷上メルル（治療）：</strong> 盤面を1ターン前（相手が打つ前）の状態まで時を戻す。さらに、相手が直前に打っていたマスを封鎖する。</li>
+          <li><strong style="color: #fcd34d;">月代ユキ（■■）：</strong> 13種類の魔法の中から好きなものを1つ選んで使用する（※初期手札には含まれず、自分が二階堂ヒロの死に戻りを使用した際、一定の確率で自分の手札に加わります）。</li>
         </ul>
 
         <div style="display: flex; justify-content: center; margin-top: 32px;">
@@ -418,18 +448,18 @@
         <div class="gallery-header">
           <div class="gallery-title-area">
             <h2 class="gallery-title">まじかるオセロ 魔法カード図鑑</h2>
-            <p class="gallery-subtitle">全13種類の魔法カードのイラストと効果一覧</p>
+            <p class="gallery-subtitle">全14種類の魔法カードのイラストと効果一覧</p>
           </div>
           <button id="btn-close-gallery" class="gallery-close-btn" aria-label="図鑑を閉じる">✕ 閉じる</button>
         </div>
 
         <!-- Filter Tabs -->
         <div class="gallery-filter-bar">
-          <button class="gallery-filter-btn active" data-filter="all">すべて <span class="filter-count">13</span></button>
+          <button class="gallery-filter-btn active" data-filter="all">すべて <span class="filter-count">14</span></button>
           <button class="gallery-filter-btn" data-filter="妨害">妨害系 <span class="filter-count">4</span></button>
           <button class="gallery-filter-btn" data-filter="盤面操作">盤面操作系 <span class="filter-count">5</span></button>
           <button class="gallery-filter-btn" data-filter="手札・補助">手札・補助系 <span class="filter-count">3</span></button>
-          <button class="gallery-filter-btn" data-filter="特殊">特殊系 <span class="filter-count">1</span></button>
+          <button class="gallery-filter-btn" data-filter="特殊">特殊系 <span class="filter-count">2</span></button>
         </div>
 
         <!-- Card Grid Area (Scrollable) -->
@@ -445,7 +475,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
   <script src="firebase-setup.js?v=20261109_04"></script>
-  <script src="script.js?v=20261202_01"></script>
+  <script src="script.js?v=20261207_04"></script>
 </body>
 
 </html>
