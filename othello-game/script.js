@@ -640,25 +640,18 @@ function generateSpecialMagics(opType) {
  */
 function drawMagics(count, usedIdsSet, allowYuki = false) {
   const drawn = [];
-  // 使用済みのカードと、通常時は出ない月代ユキ(ID:14)をプールから除外する
-  let available = [...ALL_MAGICS].filter(m => m.id !== 14 && !(usedIdsSet && usedIdsSet.has(m.id)));
+  // 使用済みのカードを除外し、allowYukiがfalseのときは月代ユキ(ID:14)もプールから除外する
+  let available = [...ALL_MAGICS].filter(m => (allowYuki || m.id !== 14) && !(usedIdsSet && usedIdsSet.has(m.id)));
   // 2人プレイ(pvp)時および特殊モード時は、相手の魔法が公開情報のため「沢渡ココ(ID:12)」を除外する
   if ((opponentType === 'pvp' && !window.isOnlineMode) || isSpecialMode) { available = available.filter(m => m.id !== 12); }
 
-  const deck = available.sort(() => Math.random() - 0.5); // シャッフル
-  for (let i = 0; i < count && i < deck.length; i++) {
-    drawn.push({ spell: deck[i], used: false });
+  // Fisher-Yatesシャッフルで月代ユキも他のカードと同じ確率で抽選する
+  for (let i = available.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [available[i], available[j]] = [available[j], available[i]];
   }
-
-  // 二階堂ヒロの魔法発動時のみ、25%の確率で手札の1枚を月代ユキ(ID:14)にする
-  if (allowYuki && drawn.length > 0 && !(usedIdsSet && usedIdsSet.has(14))) {
-    if (Math.random() < 0.25) {
-      const yukiSpell = ALL_MAGICS.find(m => m.id === 14);
-      if (yukiSpell) {
-        const replaceIdx = Math.floor(Math.random() * drawn.length);
-        drawn[replaceIdx] = { spell: yukiSpell, used: false };
-      }
-    }
+  for (let i = 0; i < count && i < available.length; i++) {
+    drawn.push({ spell: available[i], used: false });
   }
 
   return drawn;
