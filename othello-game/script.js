@@ -3819,7 +3819,7 @@ const MAGIC_GALLERY_DATA = [
     spellName: "■■",
     category: "特殊",
     categoryColor: { bg: 'rgba(236, 72, 153, 0.18)', color: '#f472b6', border: 'rgba(236, 72, 153, 0.35)' },
-    targetType: "対象: 既存13種の魔法",
+    targetType: "対象: 13種の魔法",
     desc: "13種類の魔法の中から好きなものを1つ選んで使用します。（※初期手札には含まれず、自分が二階堂ヒロの死に戻りを使用した際、一定の確率で自分の手札に加わります）",
     advice: "使用済みの魔法も含めて状況に応じた最強の1枚を繰り出せる切り札です。"
   }
