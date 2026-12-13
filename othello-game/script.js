@@ -200,6 +200,53 @@ let lastPlacedMove = null;      // 前回置かれた（あるいは魔法を使
 let bannedOpponentMove = null;  // メルルで巻き戻された際、相手が直前に打っていたため打つことが禁じられた手
 let specialStones = [];         // ノア(変色)、ハンナ(移動)、ミリア(入れ替え)などで特殊なグロー効果を与える石を記録する2次元配列
 
+// オンライン対戦用：通知モーダル表示中・自動パス待機中・アニメ再生中に受信した相手アクションを順序通り処理するためのキュー
+let remoteActionQueue = [];
+let isRemoteMagicModalOpen = false;
+let isDrainingRemoteActions = false;
+let autoPassTimerId = null;
+let activeCpuMagicCloseHandler = null;
+
+function isOnlineActionBlocked() {
+  return isCPUThinking || isRemoteMagicModalOpen;
+}
+
+function resetOnlineAsyncState() {
+  if (autoPassTimerId) {
+    clearTimeout(autoPassTimerId);
+    autoPassTimerId = null;
+  }
+  remoteActionQueue = [];
+  isRemoteMagicModalOpen = false;
+  isDrainingRemoteActions = false;
+  const cpuModal = document.getElementById('cpu-magic-modal');
+  const btnClose = document.getElementById('btn-close-cpu-magic');
+  if (cpuModal) cpuModal.style.display = 'none';
+  if (btnClose && activeCpuMagicCloseHandler) {
+    btnClose.removeEventListener('click', activeCpuMagicCloseHandler);
+    activeCpuMagicCloseHandler = null;
+  }
+}
+
+function drainRemoteActionQueue() {
+  if (isDrainingRemoteActions || gameEnded) return;
+  isDrainingRemoteActions = true;
+  try {
+    while (!gameEnded && !isOnlineActionBlocked() && remoteActionQueue.length > 0) {
+      const item = remoteActionQueue.shift();
+      if (item.kind === 'place') {
+        applyRemoteMove(item.r, item.c, item.timeLeft);
+      } else if (item.kind === 'magic') {
+        applyRemoteMagic(item.data);
+      } else if (item.kind === 'magic_margo_copy') {
+        applyRemoteMargoCopy(item.data);
+      }
+    }
+  } finally {
+    isDrainingRemoteActions = false;
+  }
+}
+
 // ==========================================
 // 3. HTML(DOM) 要素の取得
 // ==========================================
@@ -335,6 +382,7 @@ function handleTimeOut(isMe) {
   if (gameEnded) return;
   gameEnded = true;
   isCPUThinking = false;
+  resetOnlineAsyncState();
   surrenderBtn.style.display = 'none';
   if (onlineGameTimer) {
     clearInterval(onlineGameTimer);
@@ -499,6 +547,7 @@ function initGame(selectedPlayerColor) {
   currentTurn = BLACK; // オセロは常に黒が先手
   isCPUThinking = false;
   gameEnded = false;
+  resetOnlineAsyncState();
   currentMoveHistory = ""; // 着手履歴のリセット
 
   // 各種変数のリセット
@@ -580,6 +629,7 @@ function initGame(selectedPlayerColor) {
       updateBoardDOM();
       margoMassCopy(() => {
         updateGameState();
+        drainRemoteActionQueue();
       });
     });
     return; // アニメーション後に実行するためここで終了
@@ -1975,8 +2025,8 @@ function handleCellClick(r, c) {
   }
 }
 
-// 相手からの着手を盤面に反映するグローバル関数
-window.processRemoteMove = function(r, c, remoteTimeLeft) {
+// 相手からの着手を盤面に反映するグローバル関数（通知モーダル表示中・自動パス中はキューで順序保証）
+function applyRemoteMove(r, c, remoteTimeLeft) {
   if (gameEnded) return;
   if (typeof remoteTimeLeft === 'number') {
     cpuTimeLeft = remoteTimeLeft;
@@ -1985,7 +2035,15 @@ window.processRemoteMove = function(r, c, remoteTimeLeft) {
   const move = validMoves.find(m => m.r === r && m.c === c);
   if (move) {
     executeMove(move);
+  } else {
+    console.warn('processRemoteMove: validMoves に手が見つかりませんでした', { r, c, currentTurn, validMoves });
   }
+}
+
+window.processRemoteMove = function(r, c, remoteTimeLeft) {
+  if (gameEnded) return;
+  remoteActionQueue.push({ kind: 'place', r, c, timeLeft: remoteTimeLeft });
+  drainRemoteActionQueue();
 };
 
 /**
@@ -2320,13 +2378,20 @@ function updateGameState() {
       showPassMessage(currentTurn);
       isCPUThinking = true;
       updateUndoButtonUI();
-  updateGalleryButtonUI();
-      setTimeout(() => {
+      updateGalleryButtonUI();
+      if (autoPassTimerId) {
+        clearTimeout(autoPassTimerId);
+        autoPassTimerId = null;
+      }
+      autoPassTimerId = setTimeout(() => {
+        autoPassTimerId = null;
+        if (gameEnded) return;
         if (currentTurn === playerColor) { if (playerMagicBlocked > 0) playerMagicBlocked--; } else { if (cpuMagicBlocked > 0) cpuMagicBlocked--; }
         forcedOpponentMove = null;
         currentTurn = op; // 相手に回す
         isCPUThinking = false;
         updateGameState();
+        drainRemoteActionQueue();
       }, 2000);
     }
     return;
@@ -3010,7 +3075,7 @@ function showPassMessage(passedPlayer) {
 
 function surrenderGame() {
   if (gameEnded) return;
-  gameEnded = true; isCPUThinking = false; surrenderBtn.style.display = 'none';
+  gameEnded = true; isCPUThinking = false; resetOnlineAsyncState(); surrenderBtn.style.display = 'none';
   if (undoBtn) undoBtn.style.display = 'none';
   if (galleryBtn) galleryBtn.style.display = 'none';
   if (onlineGameTimer) { clearInterval(onlineGameTimer); onlineGameTimer = null; }
@@ -3058,8 +3123,8 @@ function surrenderGame() {
   }
 }
 
-// 相手が魔法を使用したときの同期ハンドラ
-window.handleRemoteMagic = function(data) {
+// 相手が魔法を使用したときの同期ハンドラ（モーダル表示中・アニメ中・自動パス中はキューで順次実行）
+function applyRemoteMagic(data) {
   if (gameEnded) return;
 
   // 魔法使用効果音を再生
@@ -3138,7 +3203,8 @@ window.handleRemoteMagic = function(data) {
     updateTimerDisplay();
   }
 
-  lastPlacedMove = { type: 'magic', player: currentTurn };
+  const opponentColor = window.myOnlineColor === BLACK ? WHITE : BLACK;
+  lastPlacedMove = { type: 'magic', player: opponentColor };
   currentMoveHistory += "XX";
 
   // モーダルが出る前に即座に盤面を更新（ヒロ以外は手札も即時更新）
@@ -3153,6 +3219,11 @@ window.handleRemoteMagic = function(data) {
   const btnClose = document.getElementById('btn-close-cpu-magic');
 
   if (modal && msgEl && btnClose) {
+    if (activeCpuMagicCloseHandler) {
+      btnClose.removeEventListener('click', activeCpuMagicCloseHandler);
+      activeCpuMagicCloseHandler = null;
+    }
+
     const opName = window.formatDisplayName ? window.formatDisplayName(window.remotePlayerName) : "相手";
     const isOpponentHandVisible = (opponentType === 'pvp' && !window.isOnlineMode) || cpuMagicRevealed;
     const isMerleRevertedStone = !!(data.bannedOpponentMove || bannedOpponentMove);
@@ -3164,11 +3235,13 @@ window.handleRemoteMagic = function(data) {
       yukiChosenSpellId: data.yukiChosenSpellId,
       yukiChosenSpellName: data.yukiChosenSpellName
     });
+    isRemoteMagicModalOpen = true;
     modal.style.display = 'flex';
 
     const closeHandler = () => {
       modal.style.display = 'none';
       btnClose.removeEventListener('click', closeHandler);
+      if (activeCpuMagicCloseHandler === closeHandler) activeCpuMagicCloseHandler = null;
 
       // 二階堂ヒロ(ID: 2)の場合、モーダル確認後に山札戻し→配りアニメーションを経てカードを更新
       if (isHiro) {
@@ -3182,19 +3255,24 @@ window.handleRemoteMagic = function(data) {
 
           distributeMagicsAnimation(() => {
             isCPUThinking = false;
+            isRemoteMagicModalOpen = false;
             renderMagics('all');
             updateBoardDOM();
             currentTurn = window.myOnlineColor; // 自分の番へ交代！
             updateGameState();
+            drainRemoteActionQueue();
           });
         });
       } else {
+        isRemoteMagicModalOpen = false;
         renderMagics();
         updateBoardDOM();
         currentTurn = window.myOnlineColor; // 自分の番へ交代！
         updateGameState();
+        drainRemoteActionQueue();
       }
     };
+    activeCpuMagicCloseHandler = closeHandler;
     btnClose.addEventListener('click', closeHandler);
   } else {
     if (isHiro) {
@@ -3207,11 +3285,18 @@ window.handleRemoteMagic = function(data) {
     updateBoardDOM();
     currentTurn = window.myOnlineColor; // 自分の番へ交代！
     updateGameState();
+    drainRemoteActionQueue();
   }
+}
+
+window.handleRemoteMagic = function(data) {
+  if (gameEnded) return;
+  remoteActionQueue.push({ kind: 'magic', data });
+  drainRemoteActionQueue();
 };
 
 // 相手がマーゴでカードをコピーしたときの同期ハンドラ
-window.handleRemoteMargoCopy = function(data) {
+function applyRemoteMargoCopy(data) {
   if (gameEnded) return;
   playMagicSound(data.yukiChosenSpellId || data.spellId || 7);
 
@@ -3252,6 +3337,11 @@ window.handleRemoteMargoCopy = function(data) {
   const btnClose = document.getElementById('btn-close-cpu-magic');
 
   if (modal && msgEl && btnClose) {
+    if (activeCpuMagicCloseHandler) {
+      btnClose.removeEventListener('click', activeCpuMagicCloseHandler);
+      activeCpuMagicCloseHandler = null;
+    }
+
     const opName = window.formatDisplayName ? window.formatDisplayName(window.remotePlayerName) : "相手";
     const isOpponentHandVisible = (opponentType === 'pvp' && !window.isOnlineMode) || cpuMagicRevealed;
     msgEl.innerHTML = getRemoteMagicMessageHtml(opName, 7, data.spellName || "宝生マーゴ（モノマネ）", {
@@ -3259,19 +3349,30 @@ window.handleRemoteMargoCopy = function(data) {
       yukiChosenSpellId: data.yukiChosenSpellId,
       yukiChosenSpellName: data.yukiChosenSpellName
     });
+    isRemoteMagicModalOpen = true;
     modal.style.display = 'flex';
 
     const closeHandler = () => {
       modal.style.display = 'none';
       btnClose.removeEventListener('click', closeHandler);
+      if (activeCpuMagicCloseHandler === closeHandler) activeCpuMagicCloseHandler = null;
+      isRemoteMagicModalOpen = false;
+      drainRemoteActionQueue();
     };
+    activeCpuMagicCloseHandler = closeHandler;
     btnClose.addEventListener('click', closeHandler);
   }
+}
+
+window.handleRemoteMargoCopy = function(data) {
+  if (gameEnded) return;
+  remoteActionQueue.push({ kind: 'magic_margo_copy', data });
+  drainRemoteActionQueue();
 };
 
 window.handleRemoteSurrender = function() {
   if (gameEnded) return;
-  gameEnded = true; isCPUThinking = false; surrenderBtn.style.display = 'none';
+  gameEnded = true; isCPUThinking = false; resetOnlineAsyncState(); surrenderBtn.style.display = 'none';
   if (undoBtn) undoBtn.style.display = 'none';
   if (galleryBtn) galleryBtn.style.display = 'none';
   if (onlineGameTimer) { clearInterval(onlineGameTimer); onlineGameTimer = null; }
@@ -3308,7 +3409,7 @@ window.handleRemoteSurrender = function() {
 
 function endGame() {
   if (gameEnded) return;
-  gameEnded = true; surrenderBtn.style.display = 'none';
+  gameEnded = true; resetOnlineAsyncState(); surrenderBtn.style.display = 'none';
   if (undoBtn) undoBtn.style.display = 'none';
   if (galleryBtn) galleryBtn.style.display = 'none';
   if (onlineGameTimer) { clearInterval(onlineGameTimer); onlineGameTimer = null; }
